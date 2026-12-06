@@ -1,0 +1,161 @@
+#!/bin/sh
+# The HA80 front panel: four digits, a colon and the power, LAN and Wi-Fi icons.
+# ha80-display.service runs "ha80-panel run-clock", which shows the time, blinks the
+# colon and lets the LAN and Wi-Fi icons follow link state. The other commands set the
+# panel by hand. The clock owns the digits and the colon while it runs, so "text" and
+# "clear" stop the service and "auto" starts it again.
+D=/sys/class/leds/display
+SERVICE=ha80-display.service
+
+usage() {
+	cat <<USAGE
+Usage: ha80-panel COMMAND
+
+  text TEXT [STEP_MS]     show TEXT; more than four characters scroll, one step
+                          every STEP_MS milliseconds (default 500). Stops the clock.
+  clear                   blank the digits. Stops the clock.
+  icon NAME STATE [MS]    NAME:  power, lan, wifi, colon
+                          STATE: on, off, blink (MS on, MS off, default 500), auto
+                                 wifi also takes "low" (inner arc only)
+  brightness 0-8          brightness of the whole panel
+  auto                    clock on the digits, icons back to their automatic state
+  status                  what the panel shows now
+USAGE
+}
+die() { echo "ha80-panel: $*" >&2; exit 1; }
+put() { echo "$1" > "$2" || die "cannot write $2"; }
+
+leds() {  # icon name -> sysfs LEDs
+	case "$1" in
+	power | lan | colon) echo "$D::$1" ;;
+	wifi) echo "$D::wlan-lo $D::wlan-hi" ;;
+	*) die "unknown icon '$1' (power, lan, wifi, colon)" ;;
+	esac
+}
+netdev() {  # led, interface
+	put netdev "$1/trigger"
+	put "$2" "$1/device_name"
+	put 1 "$1/link"
+}
+icon_auto() {
+	case "$1" in
+	power) put default-on "$D::power/trigger" ;;
+	lan)
+		eth=$(basename "$(ls -d /sys/class/net/e* 2>/dev/null | head -1)")
+		netdev "$D::lan" "${eth:-end0}"
+		;;
+	wifi) for l in $(leds wifi); do netdev "$l" wlan0; done ;;
+	colon)
+		if systemctl -q is-active "$SERVICE"; then
+			put timer "$D::colon/trigger"
+		else
+			put none "$D::colon/trigger"
+			put 0 "$D::colon/brightness"
+		fi
+		;;
+	esac
+}
+icon() {  # name, state, [ms]
+	list=$(leds "$1") || exit 1
+	case "$2" in
+	on | off | low)
+		[ "$2" = low ] && [ "$1" != wifi ] && die "'low' is for the wifi icon only"
+		for l in $list; do
+			put none "$l/trigger"
+			case "$2:$l" in
+			off:* | low:*wlan-hi) put 0 "$l/brightness" ;;
+			*) put 1 "$l/brightness" ;;
+			esac
+		done
+		;;
+	blink)
+		ms=${3:-500}
+		case "$ms" in '' | *[!0-9]*) die "blink time must be a number of milliseconds" ;; esac
+		for l in $list; do
+			put timer "$l/trigger"
+			put "$ms" "$l/delay_on"
+			put "$ms" "$l/delay_off"
+		done
+		;;
+	auto) icon_auto "$1" ;;
+	*) die "unknown state '$2' (on, off, blink, auto)" ;;
+	esac
+}
+state() {  # name -> one word
+	l=$(leds "$1" | cut -d' ' -f1)
+	t=$(sed -n 's/.*\[\(.*\)\].*/\1/p' "$l/trigger")
+	case "$t" in
+	none)
+		if [ "$1" = wifi ]; then
+			case "$(cat "$D::wlan-lo/brightness")$(cat "$D::wlan-hi/brightness")" in
+			00) echo off ;; 10) echo low ;; *) echo on ;;
+			esac
+		elif [ "$(cat "$l/brightness")" = 0 ]; then echo off; else echo on; fi
+		;;
+	timer) echo "blink ($(cat "$l/delay_on") ms)" ;;
+	default-on) echo "on (auto)" ;;
+	netdev) echo "auto ($(cat "$l/device_name"), now $([ "$(cat "$l/brightness")" = 0 ] && echo off || echo on))" ;;
+	*) echo "trigger $t" ;;
+	esac
+}
+
+run_clock() {
+	i=0
+	while [ ! -e "$D/message" ] && [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done
+	[ -e "$D/message" ] || die "no display at $D"
+	modprobe -q ledtrig-netdev
+	modprobe -q ledtrig-timer
+	cat "$D/max_brightness" > "$D/brightness"
+	put 500 "$D/scroll_step_ms"
+	for i in power lan wifi; do icon_auto "$i"; done
+	put timer "$D::colon/trigger"
+	trap 'echo none > "$D::colon/trigger"; : > "$D/message"; exit 0' TERM INT
+	while :; do
+		date +%H%M > "$D/message"
+		sleep $((60 - $(date +%-S))) &
+		wait $!
+	done
+}
+
+[ "${1:-}" = run-clock ] && run_clock
+[ -e "$D/message" ] || die "no display at $D"
+case "${1:-}" in
+status | help | -h | --help | "") ;;
+*) [ "$(id -u)" = 0 ] || die "run as root (sudo ha80-panel ...)" ;;
+esac
+
+case "${1:-}" in
+text)
+	[ $# -ge 2 ] || die "text needs the text to show"
+	step=${3:-500}
+	case "$step" in '' | *[!0-9]*) die "scroll step must be a number of milliseconds" ;; esac
+	systemctl stop "$SERVICE"
+	put "$step" "$D/scroll_step_ms"
+	printf '%s' "$2" > "$D/message" || die "the display rejected that text"
+	;;
+clear)
+	systemctl stop "$SERVICE"
+	: > "$D/message"
+	;;
+icon)
+	[ $# -ge 3 ] || die "icon needs a name and a state"
+	icon "$2" "$3" "${4:-}"
+	;;
+brightness)
+	max=$(cat "$D/max_brightness")
+	case "${2:-}" in '' | *[!0-9]*) die "brightness must be 0-$max" ;; esac
+	[ "$2" -le "$max" ] || die "brightness must be 0-$max"
+	put "$2" "$D/brightness"
+	;;
+auto)
+	systemctl restart "$SERVICE"
+	;;
+status)
+	if systemctl -q is-active "$SERVICE"; then echo "digits:     clock ($(cat "$D/message"))"
+	else echo "digits:     text \"$(cat "$D/message")\""; fi
+	echo "brightness: $(cat "$D/brightness")/$(cat "$D/max_brightness")"
+	for i in power lan wifi colon; do printf '%-11s %s\n' "$i:" "$(state "$i")"; done
+	;;
+help | -h | --help | "") usage ;;
+*) usage >&2; exit 2 ;;
+esac

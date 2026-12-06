@@ -85,6 +85,22 @@ want that system back. Afterwards power off, remove the card and power on.
 Do not write the image file to the eMMC as a whole, because that overwrites the
 bootloader.
 
+## Front display
+
+The display shows the time, a blinking colon, and LAN and Wi-Fi icons that follow the
+link state. `ha80-panel` sets it by hand:
+
+```
+sudo ha80-panel text "HELLO"          # more than four characters scroll
+sudo ha80-panel icon power blink 200  # power, lan, wifi, colon: on, off, blink, auto
+sudo ha80-panel icon wifi low         # inner arc only
+sudo ha80-panel brightness 3          # 0 to 8
+sudo ha80-panel auto                  # back to the clock and automatic icons
+ha80-panel status
+```
+
+`text` and `clear` stop the clock until `ha80-panel auto` or a reboot.
+
 ## NPU
 
 The NPU driver loads about 30 seconds after boot and appears as `/dev/accel/accel0`.
