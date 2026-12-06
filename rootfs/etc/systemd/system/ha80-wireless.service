@@ -1,0 +1,13 @@
+[Unit]
+Description=HA80 Wi-Fi and Bluetooth drivers (Seekwave SWT6621S)
+After=systemd-modules-load.service local-fs.target
+Before=NetworkManager.service bluetooth.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=180
+ExecStart=/usr/local/sbin/ha80-wireless
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,29 @@
+#!/bin/sh
+# Front panel: clock on the four digits, blinking colon, LAN and Wi-Fi icons follow link state.
+D=/sys/class/leds/display
+i=0
+while [ ! -e "$D/message" ] && [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done
+[ -e "$D/message" ] || { echo "no display at $D" >&2; exit 1; }
+
+trigger() {  # led, trigger, [netdev]
+	[ -d "$D::$1" ] || return 0
+	echo "$2" > "$D::$1/trigger" 2>/dev/null || return 0
+	[ -n "${3:-}" ] || return 0
+	echo "$3" > "$D::$1/device_name"
+	echo 1 > "$D::$1/link"
+}
+modprobe -q ledtrig-netdev
+modprobe -q ledtrig-timer
+cat "$D/max_brightness" > "$D/brightness"
+eth=$(basename "$(ls -d /sys/class/net/e* 2>/dev/null | head -1)")
+trigger lan netdev "${eth:-end0}"
+trigger wlan-lo netdev wlan0
+trigger wlan-hi netdev wlan0
+trigger colon timer
+
+trap 'echo none > "$D::colon/trigger"; : > "$D/message"; exit 0' TERM INT
+while :; do
+	date +%H%M > "$D/message"
+	sleep $((60 - $(date +%-S))) &
+	wait $!
+done

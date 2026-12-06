@@ -1,0 +1,9 @@
+[Unit]
+Description=HA80 bring-up failsafe (fall back to eMMC when the network stays down)
+ConditionPathExists=/boot/ha80-failsafe
+
+[Service]
+ExecStart=/usr/local/sbin/ha80-failsafe
+
+[Install]
+WantedBy=multi-user.target

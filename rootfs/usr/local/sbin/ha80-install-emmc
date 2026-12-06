@@ -1,0 +1,84 @@
+#!/bin/sh
+# Copy the running system from the SD card onto the eMMC.
+#
+# The eMMC gets a new partition table with a boot and a root partition, and the files of
+# the running system are copied over. Everything else on the eMMC is lost, except the
+# bootloader: it lives in sectors 64 to 32767, in front of the first partition, and is
+# checked before and after to be unchanged.
+#
+# Usage: ha80-install-emmc [--yes]
+set -eu
+TARGET=${HA80_INSTALL_TARGET:-/dev/mmcblk0}   # the override is for testing
+BOOT_START=32768                              # sectors; the image's layout
+BOOT_SECTORS=524288                           # 256 MiB
+
+die() { echo "ha80-install-emmc: $*" >&2; exit 1; }
+
+[ "$(id -u)" = 0 ] || die "run as root (sudo ha80-install-emmc)"
+SRC_ROOT=$(findmnt -no SOURCE /)
+SRC_BOOT=$(findmnt -no SOURCE /boot) || die "/boot is not mounted"
+SRC_DISK=/dev/$(lsblk -no PKNAME "$SRC_ROOT")
+[ -b "$TARGET" ] || die "$TARGET does not exist"
+[ "$SRC_DISK" != "$TARGET" ] || die "the system is already running from $TARGET"
+if [ -z "${HA80_INSTALL_TARGET:-}" ]; then
+	[ "$(cat "/sys/block/${TARGET#/dev/}/device/type" 2>/dev/null)" = MMC ] ||
+		die "$TARGET is not an eMMC"
+fi
+if grep -q "^$TARGET" /proc/mounts; then die "$TARGET has mounted partitions"; fi
+[ -d /boot/extlinux ] || die "/boot/extlinux is missing on the running system"
+
+need=$(( $(df -k --output=used / | tail -n 1) / 1024 + 512 ))
+have=$(( $(blockdev --getsize64 "$TARGET") / 1048576 - 272 ))
+[ "$have" -gt "$need" ] || die "$TARGET is too small ($have MiB free, $need MiB needed)"
+
+echo "This erases $TARGET ($(lsblk -dno SIZE "$TARGET"), $(lsblk -dno MODEL "$TARGET" | tr -s ' '))"
+echo "and copies the running system from $SRC_DISK onto it. The bootloader is kept."
+if [ "${1:-}" != --yes ]; then
+	printf 'Type "yes" to continue: '
+	read -r answer
+	[ "$answer" = yes ] || die "cancelled"
+fi
+
+loader_sum() { dd if="$TARGET" bs=512 skip=64 count=$((BOOT_START - 64)) status=none | sha256sum | cut -d' ' -f1; }
+before=$(loader_sum)
+
+boot_uuid=$(cat /proc/sys/kernel/random/uuid); root_uuid=$(cat /proc/sys/kernel/random/uuid)
+sfdisk -q --wipe never --wipe-partitions always "$TARGET" <<PART
+label: gpt
+first-lba: $BOOT_START
+start=$BOOT_START, size=$BOOT_SECTORS, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name="ha80-boot", attrs="LegacyBIOSBootable", uuid=$boot_uuid
+start=$((BOOT_START + BOOT_SECTORS)), type=B921B045-1DF0-41C3-AF44-4C6F280D3FAE, name="ha80-root", uuid=$root_uuid
+PART
+partprobe "$TARGET" 2>/dev/null || true
+udevadm settle
+[ -b "${TARGET}p1" ] && [ -b "${TARGET}p2" ] || die "new partitions did not appear"
+
+echo "Creating filesystems..."
+mkfs.vfat -n HA80BOOT "${TARGET}p1" >/dev/null
+mkfs.ext4 -q -F -L ha80-root "${TARGET}p2"
+
+M=$(mktemp -d)
+trap 'umount "$M/boot" "$M/root" 2>/dev/null || true; rmdir "$M/boot" "$M/root" "$M" 2>/dev/null || true' EXIT
+mkdir "$M/root" "$M/boot"
+mount "${TARGET}p2" "$M/root"
+mount "${TARGET}p1" "$M/boot"
+
+echo "Copying the system..."
+rsync -aHAXx --numeric-ids / "$M/root/"
+rsync -rt --exclude=/ha80-failsafe --exclude=/ha80-setup.txt /boot/ "$M/boot/"
+rm -f "$M/root/var/lib/ha80/npu-loading"
+
+# Point the copy at its own partitions.
+old_root=$(lsblk -no PARTUUID "$SRC_ROOT"); old_boot=$(lsblk -no PARTUUID "$SRC_BOOT")
+sed -i -e "s/PARTUUID=$old_root/PARTUUID=$root_uuid/I" -e "s/PARTUUID=$old_boot/PARTUUID=$boot_uuid/I" "$M/root/etc/fstab"
+sed -i -e "s/root=PARTUUID=[^ ]*/root=PARTUUID=$root_uuid/" "$M/boot/extlinux/extlinux.conf"
+grep -q "PARTUUID=$root_uuid" "$M/root/etc/fstab" || die "could not update /etc/fstab on the copy"
+grep -q "root=PARTUUID=$root_uuid" "$M/boot/extlinux/extlinux.conf" || die "could not update extlinux.conf on the copy"
+
+sync
+umount "$M/boot" "$M/root"
+
+after=$(loader_sum)
+[ "$before" = "$after" ] || die "the bootloader area changed during the install; do not power off, restore it first"
+
+echo "Done. Power the box off, remove the SD card and power it on again."

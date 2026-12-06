@@ -1,0 +1,17 @@
+#!/bin/sh
+# Load the Seekwave Wi-Fi/Bluetooth drivers once the SDIO bus has settled: loading
+# them in the first seconds of boot can wedge the chip.
+up=$(cut -d. -f1 /proc/uptime)
+[ "$up" -lt 20 ] && sleep $((20 - up))
+
+modprobe skw_sdio_lite || exit 1
+modprobe swt6621s_wifi || exit 1
+modprobe skwbt
+
+i=0
+while [ $i -lt 60 ]; do
+	[ -d /sys/class/net/wlan0 ] && exit 0
+	sleep 1; i=$((i + 1))
+done
+echo "wlan0 did not appear" >&2
+exit 1

@@ -1,0 +1,123 @@
+#!/bin/sh
+# One-time setup on the first boot of a freshly written image:
+#   - SSH host keys, root filesystem grown to fill the disk
+#   - the login user, from /boot/ha80-setup.txt if that file exists, otherwise the
+#     default user "ha80" with password "ha80", which must be changed at first login
+#   - optional hostname, timezone, Wi-Fi and Ethernet MAC from the same file
+# The setup file is deleted afterwards because it can hold passwords.
+# See /boot/ha80-setup.txt.example for the format.
+CONF=${HA80_SETUP:-/boot/ha80-setup.txt}
+STATE=/var/lib/ha80
+DEFAULT_USER=ha80
+DEFAULT_PASSWORD=ha80
+GROUPS_WANTED="sudo adm netdev bluetooth video audio render input plugdev dialout"
+
+# Values of a key, one per line, in file order. Lines are key=value; "#" starts a comment
+# line; a trailing carriage return (Windows editors) is dropped.
+values() {
+	[ -f "$CONF" ] || return 0
+	tr -d '\r' < "$CONF" | sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p"
+}
+value() { values "$1" | tail -n 1; }
+
+ls /etc/ssh/ssh_host_*_key >/dev/null 2>&1 || ssh-keygen -A
+
+ROOT=$(findmnt -no SOURCE /)
+case "$ROOT" in
+/dev/*)
+	DISK=/dev/$(lsblk -no PKNAME "$ROOT")
+	PART=$(cat /sys/class/block/"${ROOT#/dev/}"/partition)
+	growpart "$DISK" "$PART" || true
+	resize2fs "$ROOT" || true
+	;;
+esac
+
+# --- Hostname, timezone -----------------------------------------------------------
+name=$(value hostname)
+if printf '%s' "$name" | grep -Eq '^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$'; then
+	old=$(cat /etc/hostname)
+	echo "$name" > /etc/hostname
+	sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1 $name/" /etc/hosts
+	hostname "$name" || true
+	[ "$old" = "$name" ] || echo "hostname set to $name"
+fi
+tz=$(value timezone)
+case "$tz" in
+*..* | /* | "") ;;
+*) [ -f "/usr/share/zoneinfo/$tz" ] && ln -sf "/usr/share/zoneinfo/$tz" /etc/localtime ;;
+esac
+
+# --- Login user ---------------------------------------------------------------------
+user=$(value user)
+printf '%s' "$user" | grep -Eq '^[a-z_][a-z0-9_-]{0,31}$' || user=$DEFAULT_USER
+password=$(value password)
+keys=$(values ssh_key)
+
+if ! id "$user" >/dev/null 2>&1; then
+	useradd -m -s /bin/bash "$user"
+fi
+for g in $GROUPS_WANTED; do
+	getent group "$g" >/dev/null && usermod -aG "$g" "$user"
+done
+
+if [ -n "$keys" ]; then
+	home=$(getent passwd "$user" | cut -d: -f6)
+	install -d -m 700 -o "$user" -g "$user" "$home/.ssh"
+	printf '%s\n' "$keys" > "$home/.ssh/authorized_keys"
+	chown "$user:$user" "$home/.ssh/authorized_keys"
+	chmod 600 "$home/.ssh/authorized_keys"
+	# Keys given: no password logins over SSH.
+	echo 'PasswordAuthentication no' > /etc/ssh/sshd_config.d/ha80-auth.conf
+fi
+
+if [ -n "$password" ]; then
+	case "$password" in
+	'$'*) printf '%s:%s\n' "$user" "$password" | chpasswd -e ;;   # already hashed (mkpasswd)
+	*) printf '%s:%s\n' "$user" "$password" | chpasswd ;;
+	esac
+elif [ -n "$keys" ]; then
+	# Key-only user: no password to type, so sudo must not ask for one.
+	passwd -l "$user" >/dev/null
+	echo "$user ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/ha80-user
+	chmod 440 /etc/sudoers.d/ha80-user
+else
+	printf '%s:%s\n' "$user" "$DEFAULT_PASSWORD" | chpasswd
+	chage -d 0 "$user"   # must be changed at first login
+fi
+
+# --- Network ------------------------------------------------------------------------
+ssid=$(value wifi_ssid)
+if [ -n "$ssid" ]; then
+	f=/etc/NetworkManager/system-connections/wifi.nmconnection
+	psk=$(value wifi_password)
+	{
+		printf '[connection]\nid=wifi\ntype=wifi\nautoconnect=true\n\n'
+		printf '[wifi]\nmode=infrastructure\nssid=%s\n\n' "$ssid"
+		[ -n "$psk" ] && printf '[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n\n' "$psk"
+		printf '[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n'
+	} > "$f"
+	chmod 600 "$f"
+fi
+
+# The loader does not hand the kernel a MAC address; without one here, systemd derives a
+# stable one from the machine ID.
+mac=$(value ethernet_mac)
+if printf '%s' "$mac" | grep -Eiq '^([0-9a-f]{2}:){5}[0-9a-f]{2}$'; then
+	mkdir -p /etc/systemd/network
+	cat > /etc/systemd/network/10-ha80-ethernet.link <<LINK
+[Match]
+Path=platform-fe010000.ethernet
+
+[Link]
+MACAddress=$mac
+NamePolicy=keep kernel database onboard slot path
+LINK
+	ip link set dev end0 address "$mac" 2>/dev/null || true
+fi
+
+if [ -f "$CONF" ]; then
+	rm -f "$CONF"
+	sync
+fi
+mkdir -p "$STATE"
+touch "$STATE/firstboot.done"

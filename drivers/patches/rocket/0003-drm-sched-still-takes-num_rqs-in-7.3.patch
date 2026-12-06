@@ -1,0 +1,13 @@
+diff --git a/module/rocket_job.c b/module/rocket_job.c
+index 4f36224..fb2b720 100644
+--- a/module/rocket_job.c
++++ b/module/rocket_job.c
+@@ -746,7 +746,7 @@ int rocket_job_init(struct rocket_core *core)
+ {
+ 	struct drm_sched_init_args args = {
+ 		.ops = &rocket_sched_ops,
+-		/* .num_rqs dropped from drm_sched_init_args in 7.2 */
++		.num_rqs = DRM_SCHED_PRIORITY_COUNT,
+ 		.credit_limit = 1,
+ 		.timeout = msecs_to_jiffies(JOB_TIMEOUT_MS),
+ 		.name = dev_name(core->dev),

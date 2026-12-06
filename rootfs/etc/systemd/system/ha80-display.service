@@ -1,0 +1,11 @@
+[Unit]
+Description=HA80 front display clock
+After=systemd-modules-load.service
+
+[Service]
+ExecStart=/usr/local/sbin/ha80-display
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

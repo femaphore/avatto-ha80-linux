@@ -1,0 +1,13 @@
+diff --git a/module/rocket_gem.c b/module/rocket_gem.c
+index 031601c..1d417be 100644
+--- a/module/rocket_gem.c
++++ b/module/rocket_gem.c
+@@ -3,7 +3,7 @@
+ 
+ #include <drm/drm_device.h>
+ #include <drm/drm_print.h>
+-#include <drm/drm_utils.h>
++#include <drm/drm_timeout.h>
+ #include "include/uapi/drm/rocket_accel.h"
+ #include <linux/dma-mapping.h>
+ #include <linux/iommu.h>

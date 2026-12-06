@@ -1,0 +1,14 @@
+#!/bin/sh
+# Load the NPU driver. A marker is left on disk while loading; if a previous attempt
+# never finished (hang, crash), the driver is skipped until the marker is removed.
+STATE=/var/lib/ha80
+mkdir -p "$STATE"
+if [ -e "$STATE/npu-loading" ]; then
+	echo "previous rocket load did not finish; skipping (remove $STATE/npu-loading to retry)" >&2
+	exit 0
+fi
+touch "$STATE/npu-loading"; sync
+modprobe rocket; rc=$?
+sleep 5
+rm -f "$STATE/npu-loading"; sync
+exit $rc

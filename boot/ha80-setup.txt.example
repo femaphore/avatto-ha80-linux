@@ -1,0 +1,33 @@
+# First-boot setup for the HA80 image.
+#
+# Copy this file to ha80-setup.txt on this partition (the FAT partition "HA80BOOT"),
+# fill in what you need and boot the box. The file is read once, on the first boot,
+# and deleted afterwards. Every line is optional.
+#
+# Without ha80-setup.txt the image creates the user "ha80" with the password "ha80"
+# and makes you change that password at the first login.
+
+# Login user. It may use sudo.
+#user=ha80
+
+# Password for that user: plain text, or a hash from "mkpasswd -m yescrypt".
+# With neither a password nor an ssh_key, the password is "ha80" and must be changed
+# at the first login.
+#password=
+
+# SSH public key for that user; repeat the line for more keys. With a key present,
+# SSH accepts keys only. With a key and no password, sudo does not ask for one.
+#ssh_key=ssh-ed25519 AAAA... me@example
+
+#hostname=ha80
+
+# A name from /usr/share/zoneinfo. The image default is UTC.
+#timezone=Europe/Berlin
+
+# Wi-Fi network to join. Leave wifi_password out for an open network.
+#wifi_ssid=
+#wifi_password=
+
+# Ethernet MAC address, if you want the one printed on your box. Without it the box
+# uses a generated address that stays the same across boots.
+#ethernet_mac=aa:bb:cc:dd:ee:ff

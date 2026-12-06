@@ -1,0 +1,7 @@
+# Cross-build environment for the HA80 kernel and out-of-tree modules.
+FROM --platform=linux/amd64 docker.io/library/debian:trixie
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    build-essential gcc-aarch64-linux-gnu bc bison flex libssl-dev libelf-dev kmod cpio rsync \
+    python3 perl device-tree-compiler xz-utils zstd ca-certificates git file \
+ && rm -rf /var/lib/apt/lists/*
+ENV ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-

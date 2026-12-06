@@ -1,0 +1,12 @@
+[Unit]
+Description=HA80 NPU driver (rocket)
+After=multi-user.target network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/bin/sleep 30
+ExecStart=/usr/local/sbin/ha80-npu
+
+[Install]
+WantedBy=graphical.target

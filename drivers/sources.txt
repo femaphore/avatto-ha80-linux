@@ -1,0 +1,4 @@
+# name url commit
+swt6621s https://github.com/retro98boy/swt6621s e49829a8919391af5d564245b3292544480bbb16
+rocket https://github.com/iav/rk3568-npu cd7c0b0c598a6906b4456ee7c718c71feb14136b
+tm16xx https://github.com/jefflessard/tm16xx-display 3bd8337744ce417445ceb103ed222067ba736728

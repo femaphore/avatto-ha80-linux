@@ -1,0 +1,12 @@
+[Unit]
+Description=HA80 first boot: SSH host keys, root filesystem size, login user
+ConditionPathExists=!/var/lib/ha80/firstboot.done
+Before=ssh.service NetworkManager.service getty.target
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ha80-firstboot
+
+[Install]
+WantedBy=multi-user.target
