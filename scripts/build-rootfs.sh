@@ -18,33 +18,11 @@ PKGS+=,e2fsprogs,dosfstools,fdisk,cloud-guest-utils,parted,rsync,zstd,xz-utils,f
 mmdebstrap --architectures=arm64 --variant=important --components=main,non-free-firmware \
   --include="$PKGS" trixie "$R" http://deb.debian.org/debian
 
-# --- Kernel modules, firmware -------------------------------------------------
-mkdir -p "$R/usr/lib/modules"
-cp -a /src/build/out/modules/lib/modules/"$KREL" "$R/usr/lib/modules/"
-rm -f "$R/usr/lib/modules/$KREL"/{build,source}
-chown -R 0:0 "$R/usr/lib/modules/$KREL"
+# --- HA80 files: modules, firmware, NPU userland, services (ha80-files.sh) -------
+bash /src/scripts/ha80-files.sh /src /build/ha80
+cp -a --no-preserve=ownership /build/ha80/root/. "$R/"
+install -D -m 644 /build/ha80/files.list "$R/var/lib/ha80/files.list"
 depmod -b "$R/usr" "$KREL" 2>/dev/null || chroot "$R" depmod "$KREL"
-
-# Seekwave firmware from the driver repo. (The newer build in the stock image, 20251115,
-# does not start with this driver: wlan0 never appears.)
-FW="$R/usr/lib/firmware"
-mkdir -p "$FW"
-install -m 644 /src/build/drivers/swt6621s/firmware/*.bin /src/build/drivers/swt6621s/firmware/*.nvbin "$FW/"
-
-# NPU userland: Mesa's Teflon TFLite delegate (build-teflon.sh) and the driver repo's tests.
-# Run them with TEFLON_PATH=/usr/local/lib/libteflon.so /opt/npu-venv/bin/python tests/mob.py.
-if [ -f /src/build/mesa/libteflon.so ]; then
-  install -D -m 644 /src/build/mesa/libteflon.so "$R/usr/local/lib/libteflon.so"
-  mkdir -p "$R/usr/local/share/ha80-npu"
-  cp -a /src/build/drivers/rocket/tests /src/build/drivers/rocket/models "$R/usr/local/share/ha80-npu/"
-  rm -rf "$R/usr/local/share/ha80-npu/tests/__pycache__"
-  chown -R 0:0 "$R/usr/local/share/ha80-npu"
-fi
-
-# --- Repo overlay --------------------------------------------------------------
-cp -a /src/rootfs/. "$R/"
-chown -R 0:0 "$R/etc/modprobe.d" "$R/etc/systemd" "$R/usr/local/sbin"
-echo tm16xx_spi > "$R/etc/modules-load.d/ha80.conf"   # no module alias for "wxicore,aip1628"
 chroot "$R" systemctl enable ha80-wireless ha80-npu ha80-display ha80-firstboot ha80-failsafe >/dev/null 2>&1
 
 # --- System configuration ------------------------------------------------------

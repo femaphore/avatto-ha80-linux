@@ -1,0 +1,176 @@
+#!/bin/sh
+# Upgrade the HA80-specific part of a running system to a newer release: the kernel,
+# device tree, modules, firmware, NPU library and the ha80-* scripts and services.
+# Debian packages are not touched (use apt for those), nor are users or settings.
+#
+# A release publishes this part as ha80-update-<version>.tar.xz (scripts/build-release.sh):
+#   version, kernel.release, files.list, boot/ (Image, dtbs/), root/ (files for /)
+# The previous kernel and device tree stay on the boot partition as *.prev, with their
+# own boot menu entry "ha80-previous".
+set -eu
+REPO=${HA80_REPO:-femaphore/avatto-ha80-linux}
+BOOT=${HA80_BOOT:-/boot}   # another directory, for testing the boot step
+DTB=rk3566-avatto-ha80.dtb
+STATE=/var/lib/ha80
+RELEASE_FILE=/etc/ha80-release
+
+usage() {
+	cat <<USAGE
+Usage: ha80-upgrade [--check] [--yes] [--force] [--reboot] [BUNDLE]
+
+  (no arguments)  download the latest release from github.com/$REPO and install it
+  BUNDLE          install this ha80-update-*.tar.xz file, without a download
+  --check         show the installed and the latest version, change nothing
+  --yes           do not ask for confirmation
+  --force         install even if that version is already installed
+  --reboot        reboot when done
+USAGE
+}
+die() { echo "ha80-upgrade: $*" >&2; exit 1; }
+
+check=0 yes=0 force=0 reboot=0 bundle=
+for a in "$@"; do
+	case "$a" in
+	--check) check=1 ;;
+	--yes) yes=1 ;;
+	--force) force=1 ;;
+	--reboot) reboot=1 ;;
+	-h | --help) usage; exit 0 ;;
+	-*) usage >&2; exit 2 ;;
+	*) [ -z "$bundle" ] || die "more than one bundle given"; bundle=$a ;;
+	esac
+done
+
+installed=unknown
+[ -s "$RELEASE_FILE" ] && installed=$(head -n 1 "$RELEASE_FILE")
+
+latest() {
+	url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest") ||
+		die "cannot reach github.com"
+	v=${url##*/tag/v}
+	printf '%s' "$v" | grep -Eq '^[0-9][0-9A-Za-z.-]*$' || die "no release found at github.com/$REPO"
+	echo "$v"
+}
+
+if [ $check = 1 ]; then
+	new=$(latest)
+	echo "installed: $installed"
+	echo "latest:    $new"
+	exit 0
+fi
+
+[ "$(id -u)" = 0 ] || die "run as root (sudo ha80-upgrade)"
+[ -f "$BOOT/extlinux/extlinux.conf" ] && [ -f "$BOOT/Image" ] ||
+	die "$BOOT does not hold this image's boot files (is the boot partition mounted?)"
+
+WORK=$(mktemp -d /var/tmp/ha80-upgrade.XXXXXX)
+trap 'rm -rf "$WORK"' EXIT
+trap 'exit 1' INT TERM
+
+if [ -z "$bundle" ]; then
+	new=$(latest)
+	if [ "$new" = "$installed" ] && [ $force = 0 ]; then
+		echo "Already at $installed, the latest release."
+		exit 0
+	fi
+	name=ha80-update-$new.tar.xz
+	base=https://github.com/$REPO/releases/download/v$new
+	echo "Downloading $name"
+	curl -fL --progress-bar -o "$WORK/$name" "$base/$name" ||
+		die "release $new has no upgrade bundle; write its image to an SD card instead"
+	curl -fsSL -o "$WORK/SHA256SUMS" "$base/SHA256SUMS" || die "cannot download SHA256SUMS"
+	want=$(awk -v n="$name" '$2 == n { print $1 }' "$WORK/SHA256SUMS")
+	have=$(sha256sum "$WORK/$name" | cut -d' ' -f1)
+	[ -n "$want" ] && [ "$want" = "$have" ] || die "checksum of $name does not match SHA256SUMS"
+	bundle=$WORK/$name
+else
+	[ -f "$bundle" ] || die "no such file: $bundle"
+fi
+
+B=$WORK/bundle
+mkdir "$B"
+tar -xJf "$bundle" -C "$B" --numeric-owner || die "cannot unpack $bundle"
+for f in version kernel.release files.list boot/Image "boot/dtbs/$DTB"; do
+	[ -f "$B/$f" ] || die "not an upgrade bundle: $f is missing"
+done
+[ -d "$B/root" ] || die "not an upgrade bundle: root/ is missing"
+new=$(head -n 1 "$B/version")
+krel=$(head -n 1 "$B/kernel.release")
+if [ "$new" = "$installed" ] && [ $force = 0 ]; then
+	echo "Already at $installed."
+	exit 0
+fi
+
+if cmp -s "$B/boot/Image" "$BOOT/Image" && cmp -s "$B/boot/dtbs/$DTB" "$BOOT/dtbs/$DTB"; then
+	kernel=same
+else
+	kernel=new
+	# The old *.prev files go first, so count their space as free.
+	need=$(($(du -k "$B/boot/Image" "$B/boot/dtbs/$DTB" | awk '{ s += $1 } END { print s }') + 1024))
+	free=$(df -Pk "$BOOT" | awk 'NR == 2 { print $4 }')
+	for f in "$BOOT/Image.prev" "$BOOT/dtbs/$DTB.prev"; do
+		if [ -f "$f" ]; then free=$((free + $(du -k "$f" | cut -f1))); fi
+	done
+	[ "$free" -ge "$need" ] || die "not enough space on $BOOT ($free kB free, $need kB needed)"
+fi
+
+echo "Installed: $installed"
+echo "New:       $new (kernel $krel, $([ $kernel = new ] && echo "kernel or device tree changed" || echo "kernel and device tree unchanged"))"
+if [ $yes = 0 ]; then
+	printf 'Install it? Type "yes": '
+	read -r answer < /dev/tty || answer=
+	[ "$answer" = yes ] || die "not confirmed"
+fi
+
+# --- Files on the root filesystem ---------------------------------------------------
+# Modules come first, so the new kernel never boots without them.
+rsync -lptgo --files-from="$B/files.list" "$B/root/" / || die "copying files failed; nothing on $BOOT was changed"
+if [ -f "$STATE/files.list" ]; then
+	# Files the installed version had and the new one dropped.
+	grep -Fxv -f "$B/files.list" "$STATE/files.list" | while IFS= read -r f; do
+		case "$f" in
+		*..* | /* | "") ;;
+		usr/* | etc/*) rm -f "/$f" ;;
+		esac
+	done
+	# Services that are new in this version.
+	grep -Fxv -f "$STATE/files.list" "$B/files.list" |
+		sed -n 's|^etc/systemd/system/\(ha80-[^/]*\.service\)$|\1|p' |
+		while IFS= read -r unit; do systemctl enable "$unit" || true; done
+fi
+mkdir -p "$STATE"
+cp "$B/files.list" "$STATE/files.list"
+depmod -a "$krel"
+# Module directories of kernels that are neither running nor the new one.
+for d in /usr/lib/modules/*-ha80*; do
+	[ -d "$d" ] || continue
+	case "$(basename "$d")" in "$krel" | "$(uname -r)") ;; *) rm -rf "$d" ;; esac
+done
+systemctl daemon-reload
+
+# --- Kernel and device tree ------------------------------------------------------------
+if [ $kernel = new ]; then
+	rm -f "$BOOT/Image.prev" "$BOOT/dtbs/$DTB.prev"
+	cp "$B/boot/Image" "$BOOT/Image.new"
+	cp "$B/boot/dtbs/$DTB" "$BOOT/dtbs/$DTB.new"
+	sync
+	cmp -s "$B/boot/Image" "$BOOT/Image.new" && cmp -s "$B/boot/dtbs/$DTB" "$BOOT/dtbs/$DTB.new" ||
+		die "the copy on $BOOT does not match; the old kernel is still in place"
+	mv "$BOOT/Image" "$BOOT/Image.prev"
+	mv "$BOOT/Image.new" "$BOOT/Image"
+	mv "$BOOT/dtbs/$DTB" "$BOOT/dtbs/$DTB.prev"
+	mv "$BOOT/dtbs/$DTB.new" "$BOOT/dtbs/$DTB"
+	conf=$BOOT/extlinux/extlinux.conf
+	if ! grep -q '^[[:space:]]*label[[:space:]]*ha80-previous' "$conf"; then
+		append=$(sed -n 's/^[[:space:]]*append[[:space:]]*//p' "$conf" | head -n 1)
+		{
+			sed -e '$a\' "$conf"
+			printf 'label ha80-previous\n  kernel /Image.prev\n  fdt /dtbs/%s.prev\n  append %s\n' "$DTB" "$append"
+		} > "$conf.new"
+		mv "$conf.new" "$conf"
+	fi
+fi
+sync
+
+echo "Upgraded to $new. Reboot to start using it."
+if [ $reboot = 1 ]; then systemctl reboot; fi

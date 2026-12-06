@@ -32,7 +32,7 @@ Bluetooth firmware is the vendor's binary from the driver repository.
 
 1. Write the image to an SD card:
    ```
-   xz -dc ha80-base-7.3.7-2.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
+   xz -dc ha80-base-7.3.7-3.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
    ```
 2. To set a user, SSH key or Wi-Fi network before the first boot, copy
    `ha80-setup.txt.example` to `ha80-setup.txt` on the card's first partition
@@ -85,6 +85,32 @@ want that system back. Afterwards power off, remove the card and power on.
 Do not write the image file to the eMMC as a whole, because that overwrites the
 bootloader.
 
+## Upgrade
+
+```
+sudo ha80-upgrade
+```
+
+The command downloads the latest release's upgrade bundle from GitHub, checks it
+against the release's `SHA256SUMS` and installs it. `ha80-upgrade --check` only shows
+the installed and the latest version. Reboot afterwards.
+
+The bundle holds the parts of the image that do not come from Debian packages: the
+kernel, device tree, modules, Wi-Fi firmware, the NPU library and the `ha80-*` scripts
+and services. Users, settings and Debian packages stay as they are. Upgrade the Debian
+packages with `apt`.
+
+When the kernel or device tree changes, the command keeps the previous pair on the
+boot partition and adds a boot menu entry `ha80-previous` for it. The bootloader does
+not fall back to that entry by itself if the new kernel hangs. Recover by booting
+from an SD card.
+
+Images before 7.3.7-3 do not have the command. Get it once with:
+
+```
+curl -fsSL https://raw.githubusercontent.com/femaphore/avatto-ha80-linux/master/rootfs/usr/local/sbin/ha80-upgrade | sudo sh -s -- --yes
+```
+
 ## Front display
 
 The display shows the time, a blinking colon, and LAN and Wi-Fi icons that follow the
@@ -126,6 +152,7 @@ scripts/fetch-drivers.sh
 scripts/build-modules.sh
 scripts/build-teflon.sh
 PUBLIC=1 scripts/build-image.sh                          # build/image/ha80-base.img
+scripts/build-release.sh                                 # build/release/<version>/
 ```
 
 `build-kernel.sh` clears the installed modules, so run `build-modules.sh` after it
@@ -145,6 +172,7 @@ and `private/ha80-setup.txt` onto the boot partition.
   the NPU, the display and the first boot.
 - `boot/` holds the files for the boot partition.
 - `scripts/` holds the build scripts.
+- `VERSION` is the version of the next release.
 
 ## Board notes
 
