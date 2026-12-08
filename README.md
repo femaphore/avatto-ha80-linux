@@ -32,7 +32,7 @@ Bluetooth firmware is the vendor's binary from the driver repository.
 
 1. Write the image to an SD card:
    ```
-   xz -dc ha80-base-7.3.7-3.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
+   xz -dc ha80-base-7.3.7-4.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
    ```
 2. To set a user, SSH key or Wi-Fi network before the first boot, copy
    `ha80-setup.txt.example` to `ha80-setup.txt` on the card's first partition
@@ -113,8 +113,9 @@ curl -fsSL https://raw.githubusercontent.com/femaphore/avatto-ha80-linux/master/
 
 ## Front display
 
-The display shows the time, a blinking colon, and LAN and Wi-Fi icons that follow the
-link state. `ha80-panel` sets it by hand:
+The display shows the time, a blinking colon, and LAN and Wi-Fi icons. The LAN icon
+follows the link. The Wi-Fi icon shows its inner arc when connected and its outer arc
+as well when the signal is -65 dBm or stronger. `ha80-panel` sets the display by hand:
 
 ```
 sudo ha80-panel text "HELLO"          # more than four characters scroll
@@ -125,7 +126,7 @@ sudo ha80-panel auto                  # back to the clock and automatic icons
 ha80-panel status
 ```
 
-`text` and `clear` stop the clock until `ha80-panel auto` or a reboot.
+`text` and `clear` replace the clock until `ha80-panel auto` or a reboot.
 
 ## NPU
 

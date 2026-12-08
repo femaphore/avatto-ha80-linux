@@ -141,14 +141,15 @@
 					function = "colon";
 				};
 
+				/* Wi-Fi icon: bit 5 is the outer arc, bit 6 the inner one. */
 				led@4,5 {
 					reg = <4 5>;
-					function = "wlan-lo";
+					function = "wlan-hi";
 				};
 
 				led@4,6 {
 					reg = <4 6>;
-					function = "wlan-hi";
+					function = "wlan-lo";
 				};
 			};
 		};
