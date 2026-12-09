@@ -3,10 +3,13 @@
 # ha80-display.service runs "ha80-panel run-clock", which shows the time, blinks the
 # colon, lets the LAN icon follow the link and the Wi-Fi icon the link and its signal
 # strength: inner arc when connected, outer arc as well when the signal is strong.
+# The kernel's netdev trigger can miss a link that comes up after boot (a cable
+# plugged in later), so run-clock re-arms a link icon whose LED disagrees with the link.
 # The other commands set the panel by hand. "text" and "clear" take the digits away
 # from the clock (it keeps running and keeps the automatic icons up to date) and
 # "auto" gives them back.
 D=/sys/class/leds/display
+NET=/sys/class/net
 SERVICE=ha80-display.service
 RUN=/run/ha80-panel
 MANUAL=$RUN/manual   # exists while "text" or "clear" own the digits
@@ -55,7 +58,7 @@ icon_auto() {
 	case "$1" in
 	power) put default-on "$D::power/trigger" ;;
 	lan)
-		eth=$(basename "$(ls -d /sys/class/net/e* 2>/dev/null | head -1)")
+		eth=$(basename "$(ls -d "$NET"/e* 2>/dev/null | head -1)")
 		netdev "$D::lan" "${eth:-end0}"
 		;;
 	wifi)
@@ -145,6 +148,18 @@ wifi_signal() {  # outer Wi-Fi arc, while the icon is automatic
 	wifi_last=$want
 	[ "$(cat "$D::wlan-hi/brightness")" = "$wifi_hi" ] || echo "$wifi_hi" > "$D::wlan-hi/brightness"
 }
+link_watch() {  # re-arm automatic link icons whose LED disagrees with the link
+	for l in "$D::lan" "$D::wlan-lo"; do
+		[ "$(trig "$l")" = netdev ] || continue
+		dev=$(cat "$l/device_name")
+		up=$(cat "$NET/$dev/carrier" 2>/dev/null) || up=0
+		lit=$(cat "$l/brightness")
+		[ "$lit" = 0 ] || lit=1
+		[ "$up" = "$lit" ] && continue
+		echo "$dev" > "$l/device_name" &&
+			echo "$dev link $([ "$up" = 1 ] && echo up || echo down) but its icon was $([ "$lit" = 1 ] && echo on || echo off): re-armed"
+	done
+}
 digits() {  # run "$@" while holding the lock that orders writes to the digits
 	mkdir -p "$RUN"
 	(
@@ -181,6 +196,7 @@ run_clock() {
 	while :; do
 		digits show_time
 		wifi_signal
+		link_watch
 		# Wake for the next minute, and at least every five seconds for the signal.
 		s=$((60 - $(date +%-S)))
 		[ $s -le 5 ] || s=5
