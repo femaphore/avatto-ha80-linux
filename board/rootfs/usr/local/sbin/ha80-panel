@@ -1,6 +1,6 @@
 #!/bin/sh
 # The HA80 front panel: four digits, a colon and the power, LAN and Wi-Fi icons.
-# ha80-display.service runs "ha80-panel run-clock", which shows the time, blinks the
+# The ha80-display service runs "ha80-panel run-clock", which shows the time, blinks the
 # colon, lets the LAN icon follow the link and the Wi-Fi icon the link and its signal
 # strength: inner arc when connected, outer arc as well when the signal is strong.
 # The kernel's netdev trigger can miss a link that comes up after boot (a cable
@@ -8,9 +8,10 @@
 # The other commands set the panel by hand. "text" and "clear" take the digits away
 # from the clock (it keeps running and keeps the automatic icons up to date) and
 # "auto" gives them back.
+. /usr/local/lib/ha80/init.sh
 D=/sys/class/leds/display
 NET=/sys/class/net
-SERVICE=ha80-display.service
+SERVICE=ha80-display
 RUN=/run/ha80-panel
 MANUAL=$RUN/manual   # exists while "text" or "clear" own the digits
 LOCK=$RUN/lock
@@ -70,7 +71,7 @@ icon_auto() {
 		put $wifi_hi "$D::wlan-hi/brightness"
 		;;
 	colon)
-		if systemctl -q is-active "$SERVICE" && [ ! -e "$MANUAL" ]; then
+		if ha80_svc_active "$SERVICE" && [ ! -e "$MANUAL" ]; then
 			put timer "$D::colon/trigger"
 		else
 			put none "$D::colon/trigger"
@@ -234,10 +235,10 @@ brightness)
 	;;
 auto)
 	rm -f "$MANUAL"
-	systemctl restart "$SERVICE"
+	ha80_svc_restart "$SERVICE"
 	;;
 status)
-	if systemctl -q is-active "$SERVICE" && [ ! -e "$MANUAL" ]; then echo "digits:     clock ($(cat "$D/message"))"
+	if ha80_svc_active "$SERVICE" && [ ! -e "$MANUAL" ]; then echo "digits:     clock ($(cat "$D/message"))"
 	else echo "digits:     text \"$(cat "$D/message")\""; fi
 	echo "brightness: $(cat "$D/brightness")/$(cat "$D/max_brightness")"
 	for i in power lan wifi colon; do printf '%-11s %s\n' "$i:" "$(state "$i")"; done

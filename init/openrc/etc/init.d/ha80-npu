@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+description="HA80 NPU driver (rocket), loaded 30 seconds after the rest of the boot"
+
+depend() {
+	need localmount
+	after *
+}
+
+start() {
+	ebegin "Scheduling the NPU driver"
+	( sleep 30; exec /usr/local/sbin/ha80-npu ) < /dev/null > /dev/null 2>&1 &
+	eend 0
+}

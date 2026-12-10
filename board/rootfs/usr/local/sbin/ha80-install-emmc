@@ -27,7 +27,7 @@ fi
 if grep -q "^$TARGET" /proc/mounts; then die "$TARGET has mounted partitions"; fi
 [ -d /boot/extlinux ] || die "/boot/extlinux is missing on the running system"
 
-need=$(( $(df -k --output=used / | tail -n 1) / 1024 + 512 ))
+need=$(( $(df -Pk / | awk 'NR == 2 { print $3 }') / 1024 + 512 ))
 have=$(( $(blockdev --getsize64 "$TARGET") / 1048576 - 272 ))
 [ "$have" -gt "$need" ] || die "$TARGET is too small ($have MiB free, $need MiB needed)"
 

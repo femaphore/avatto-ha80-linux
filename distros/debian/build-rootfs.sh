@@ -4,9 +4,10 @@
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get -qq update
-apt-get -qq install -y --no-install-recommends mmdebstrap e2fsprogs uuid-runtime curl ca-certificates kmod >/dev/null
+apt-get -qq install -y --no-install-recommends mmdebstrap e2fsprogs uuid-runtime curl ca-certificates kmod rsync >/dev/null
+. /src/scripts/rootfs-common.sh
 
-R=/build/rootfs
+R=/build/rootfs; export R
 KREL=$(cat /src/build/out/kernel.release)
 mkdir -p /build
 PKGS=systemd-sysv,udev,kmod,dbus,dbus-user-session,libpam-systemd,systemd-timesyncd,systemd-resolved
@@ -19,23 +20,12 @@ mmdebstrap --architectures=arm64 --variant=important --components=main,non-free-
   --include="$PKGS" trixie "$R" http://deb.debian.org/debian
 
 # --- HA80 files: modules, firmware, NPU userland, services (ha80-files.sh) -------
-bash /src/scripts/ha80-files.sh /src /build/ha80
-cp -a --no-preserve=ownership /build/ha80/root/. "$R/"
-install -D -m 644 /build/ha80/files.list "$R/var/lib/ha80/files.list"
-depmod -b "$R/usr" "$KREL" 2>/dev/null || chroot "$R" depmod "$KREL"
+ha80_overlay systemd glibc
 chroot "$R" systemctl enable ha80-wireless ha80-npu ha80-display ha80-firstboot ha80-failsafe >/dev/null 2>&1
 
 # --- System configuration ------------------------------------------------------
-echo ha80 > "$R/etc/hostname"
-printf '127.0.0.1 localhost\n127.0.1.1 ha80\n::1 localhost ip6-localhost ip6-loopback\n' > "$R/etc/hosts"
-PARTUUID=$(uuidgen); echo "$PARTUUID" > /out/root.partuuid
-BOOTUUID=$(uuidgen); echo "$BOOTUUID" > /out/boot.partuuid
-cat > "$R/etc/fstab" <<FSTAB
-PARTUUID=$PARTUUID  /      ext4  defaults,noatime,errors=remount-ro  0 1
-PARTUUID=$BOOTUUID  /boot  vfat  defaults,noatime,nofail,umask=0077  0 2
-tmpfs  /tmp  tmpfs  defaults,nosuid,nodev  0 0
-FSTAB
-mkdir -p "$R/boot" "$R/var/log/journal" "$R/var/lib/ha80"
+ha80_identity
+mkdir -p "$R/var/log/journal"
 echo 'en_US.UTF-8 UTF-8' > "$R/etc/locale.gen"; chroot "$R" locale-gen >/dev/null
 echo 'LANG=en_US.UTF-8' > "$R/etc/default/locale"
 ln -sf /usr/share/zoneinfo/UTC "$R/etc/localtime"
@@ -71,9 +61,7 @@ printf 'PermitRootLogin prohibit-password\n' > "$R/etc/ssh/sshd_config.d/ha80.co
 rm -f "$R"/etc/ssh/ssh_host_*
 
 # Personal overlay (private/rootfs, not in the repo), left out of public builds.
-if [ "${USE_PRIVATE:-0}" = 1 ] && [ -d /src/private/rootfs ]; then
-  cp -a --no-preserve=ownership /src/private/rootfs/. "$R/"
-fi
+ha80_private
 
 # No RTC on this board: start the clock at the image build time until NTP answers.
 touch "$R/usr/lib/clock-epoch"
@@ -81,18 +69,6 @@ chroot "$R" apt-get clean
 rm -rf "$R"/var/lib/apt/lists/* "$R"/var/log/*.log "$R/etc/machine-id"
 : > "$R/etc/machine-id"
 
-# --- Boot config -----------------------------------------------------------------
-cat > /out/extlinux.conf <<EXT
-default ha80
-timeout 10
-label ha80
-  kernel /Image
-  fdt /dtbs/rk3566-avatto-ha80.dtb
-  append root=PARTUUID=$PARTUUID rw rootwait fsck.repair=yes console=ttyS2,1500000 console=tty1 loglevel=4 cma=256M
-EXT
-
-# --- Filesystem image --------------------------------------------------------------
-rm -f /out/root.ext4
-mke2fs -q -t ext4 -L ha80-root -d "$R" -E root_owner=0:0 /out/root.ext4 "${ROOT_MB}M"
-e2fsck -fn /out/root.ext4 | tail -1
-du -sh "$R" | cut -f1
+# --- Boot config and filesystem image -----------------------------------------------
+ha80_boot_config
+ha80_pack

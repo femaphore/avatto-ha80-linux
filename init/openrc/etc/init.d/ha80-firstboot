@@ -1,0 +1,14 @@
+#!/sbin/openrc-run
+description="HA80 first boot: SSH host keys, root filesystem size, login user"
+
+depend() {
+	need localmount
+	before sshd networkmanager
+}
+
+start() {
+	[ -e /var/lib/ha80/firstboot.done ] && return 0
+	ebegin "Running the HA80 first-boot setup"
+	/usr/local/sbin/ha80-firstboot
+	eend $?
+}

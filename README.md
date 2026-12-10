@@ -1,12 +1,23 @@
 # avatto-ha80-linux
 
-This repository builds a Debian image for the Avatto HA80, a Rockchip RK3566 box sold
+This repository builds Linux images for the Avatto HA80, a Rockchip RK3566 box sold
 with Home Assistant OS. The board is marked `RK3566-4D64-347-V1.0` and has 4 GB of RAM
 and a 32 GB eMMC.
 
-The image is Debian 13 (trixie) on a mainline Linux 7.3 kernel with its own device
-tree. It does not replace the box's bootloader. The stock U-Boot on the eMMC starts
-this system from an SD card or from the eMMC.
+The board support is independent of the distro: a mainline Linux 7.3 kernel with its own
+device tree, the out-of-tree drivers, the vendor Wi-Fi firmware and the `ha80-*` tools.
+Two distros are built on it:
+
+| Distro | Init | Image | State |
+| --- | --- | --- | --- |
+| Debian 13 (trixie) | systemd | `ha80-base-<version>.img.xz` | used on the box since 7.3.7 |
+| Alpine 3.22 | OpenRC | `ha80-alpine-<version>.img.xz` | boots on the box from an SD card: Ethernet, the display and NPU inference work, the Wi-Fi and Bluetooth drivers load and Wi-Fi scans; joining a Wi-Fi network, Bluetooth pairing and a watchdog reset are untested |
+
+It does not replace the box's bootloader. The stock U-Boot on the eMMC starts the
+system from an SD card or from the eMMC. Everything below applies to both images unless
+it says otherwise. The NPU userland is in both: Mesa Teflon is built once per C library,
+and the TFLite runtime is Google's `ai-edge-litert` wheel on Debian and a `tflite_runtime`
+wheel built from source for musl on Alpine, where no wheel is published.
 
 ## What works
 
@@ -95,10 +106,12 @@ The command downloads the latest release's upgrade bundle from GitHub, checks it
 against the release's `SHA256SUMS` and installs it. `ha80-upgrade --check` only shows
 the installed and the latest version. Reboot afterwards.
 
-The bundle holds the parts of the image that do not come from Debian packages: the
-kernel, device tree, modules, Wi-Fi firmware, the NPU library and the `ha80-*` scripts
-and services. Users, settings and Debian packages stay as they are. Upgrade the Debian
-packages with `apt`.
+The bundle holds the parts of the image that do not come from the distro's packages:
+the kernel, device tree, modules, Wi-Fi firmware, the NPU library and the
+`ha80-*` scripts and services. Users, settings and the distro's packages stay as they
+are. Upgrade those with `apt` or `apk`. There are two bundles, one for systemd and glibc
+(Debian) and one for OpenRC and musl (Alpine), and the command picks the one that matches
+the running system.
 
 When the kernel or device tree changes, the command keeps the previous pair on the
 boot partition and adds a boot menu entry `ha80-previous` for it. The bootloader does
@@ -108,7 +121,7 @@ from an SD card.
 Images before 7.3.7-3 do not have the command. Get it once with:
 
 ```
-curl -fsSL https://raw.githubusercontent.com/femaphore/avatto-ha80-linux/master/rootfs/usr/local/sbin/ha80-upgrade | sudo sh -s -- --yes
+curl -fsSL https://raw.githubusercontent.com/femaphore/avatto-ha80-linux/master/board/rootfs/usr/local/sbin/ha80-upgrade | sudo sh -s -- --yes
 ```
 
 ## Front display
@@ -140,24 +153,37 @@ TEFLON_PATH=/usr/local/lib/libteflon.so /opt/npu-venv/bin/python tests/suite.py 
 
 MobileNet v1 (224, quantised) runs in about 5 ms on the NPU and 112 ms on the CPU.
 
+That timing is from the Debian image. On Alpine the same command uses the musl builds of
+Teflon and TFLite (2.19, with XNNPACK's KleidiAI backend left out); the test above passes
+on the box, but it has not been timed there.
+
 ## Build
 
 The build host needs `podman`, `qemu-user-static` with binfmt for arm64, `mtools`,
 `sfdisk` and `zstd`.
 
 ```
-podman build -t ha80-kbuild scripts/
+podman build -t ha80-kbuild scripts/                     # kernel build and QEMU test container
 mkdir -p build && tar -C build -xf linux-7.3.7.tar.xz   # from kernel.org
 scripts/build-kernel.sh
 scripts/fetch-drivers.sh
 scripts/build-modules.sh
-scripts/build-teflon.sh
-PUBLIC=1 scripts/build-image.sh                          # build/image/ha80-base.img
+scripts/build-teflon.sh glibc                            # NPU library for Debian
+scripts/build-teflon.sh musl                             # NPU library for Alpine
+scripts/build-tflite-musl.sh                             # TFLite runtime for Alpine, from source (slow)
+PUBLIC=1 scripts/build-image.sh debian                   # build/image/debian/ha80-base.img
+PUBLIC=1 scripts/build-image.sh alpine                   # build/image/alpine/ha80-alpine-base.img
+scripts/test-boot-qemu.sh debian && scripts/test-boot-qemu.sh alpine
 scripts/build-release.sh                                 # build/release/<version>/
 ```
 
 `build-kernel.sh` clears the installed modules, so run `build-modules.sh` after it
 every time.
+
+`scripts/test-boot-qemu.sh <distro>` boots a public image in QEMU with the HA80 kernel
+and checks what does not need the board: the first boot (user from a setup file, and the
+default user who must change the password), SSH, the network, the grown root filesystem
+and `ha80-upgrade` with a test bundle. It takes a few minutes per distro.
 
 Without `PUBLIC=1` the image build also applies a personal overlay from `private/`,
 which is not in the repository. It copies `private/rootfs/` over the root filesystem
@@ -169,11 +195,36 @@ and `private/ha80-setup.txt` onto the boot partition.
   defconfig.
 - `dts/` holds the board's device tree, derived from mainline `rk3566-box-demo`.
 - `drivers/` holds the pinned out-of-tree driver sources and the patches against them.
-- `rootfs/` holds the files copied into the image, including the services for Wi-Fi,
-  the NPU, the display and the first boot.
+- `board/rootfs/` holds the files every distro gets: the `ha80-*` scripts, the module
+  blacklist and the module to load at boot. The scripts talk to the init system only through
+  `usr/local/lib/ha80/init.sh`.
+- `init/systemd/` and `init/openrc/` hold the services for each init system: Wi-Fi,
+  NPU, display, first boot, failsafe and the watchdog.
+- `distros/<name>/` holds one distro: `distro.env` (base image, init system, image
+  names) and `build-rootfs.sh`, which builds the root filesystem. Steps that do not
+  depend on the distro are in `scripts/rootfs-common.sh`.
 - `boot/` holds the files for the boot partition.
 - `scripts/` holds the build scripts.
 - `VERSION` is the version of the next release.
+
+## Adding a distro
+
+Make `distros/<name>/` with a `distro.env` (copy Debian's or Alpine's) and a
+`build-rootfs.sh` that runs in the distro's arm64 container image and:
+
+1. installs the distro's packages, with an init system, udev, NetworkManager, Bluetooth,
+   SSH, sudo, a `mount` that understands `PARTUUID=` and the tools the `ha80-*` scripts
+   call (`useradd`, `usermod`, `chpasswd`, `chage`, `growpart`, `resize2fs`, `sfdisk`,
+   `partprobe`, `lsblk`, `findmnt`, `rsync`, `curl`, `iw`, `flock`);
+2. calls `ha80_overlay <systemd|openrc>` (from `rootfs-common.sh`), which copies the HA80
+   files in and indexes the modules;
+3. enables the `ha80-*` services (`ha80-firstboot`, `ha80-wireless`, `ha80-display`,
+   `ha80-failsafe`, `ha80-npu`, and `ha80-watchdog` on OpenRC), then calls
+   `ha80_identity`, `ha80_private`, `ha80_boot_config` and `ha80_pack`.
+
+Then run `scripts/test-boot-qemu.sh <name>`. A distro with another init system needs
+its own `init/<name>/` and a case in
+`board/rootfs/usr/local/lib/ha80/init.sh`.
 
 ## Board notes
 
@@ -186,10 +237,10 @@ and `private/ha80-setup.txt` onto the boot partition.
 
 ## Licence
 
-The build scripts and the files under `rootfs/` and `boot/` are under the MIT licence
+The build scripts and the files under `board/`, `init/`, `distros/` and `boot/` are under the MIT licence
 ([`LICENSES/MIT.txt`](LICENSES/MIT.txt)). The kernel config fragment, the driver
 patches and `drivers/tm16xx.Kbuild` are under GPL-2.0-only
 ([`LICENSES/GPL-2.0-only.txt`](LICENSES/GPL-2.0-only.txt)). The device tree keeps the
 licence of the mainline file it derives from, GPL-2.0-or-later or MIT, as its header
-says. The image itself contains Debian, the Linux kernel, the pinned out-of-tree
+says. The images themselves contain Debian or Alpine, the Linux kernel, the pinned out-of-tree
 drivers and the vendor's Wi-Fi firmware, each under its own licence.

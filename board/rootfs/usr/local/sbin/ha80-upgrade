@@ -1,13 +1,28 @@
 #!/bin/sh
 # Upgrade the HA80-specific part of a running system to a newer release: the kernel,
 # device tree, modules, firmware, NPU library and the ha80-* scripts and services.
-# Debian packages are not touched (use apt for those), nor are users or settings.
+# The distro's own packages are not touched (use apt or apk for those), nor are users or
+# settings.
 #
 # A release publishes this part as ha80-update-<version>.tar.xz (scripts/build-release.sh):
 #   version, kernel.release, files.list, boot/ (Image, dtbs/), root/ (files for /)
+# There is one bundle per init system: ha80-update-<version>.tar.xz for systemd (Debian)
+# and ha80-update-<version>-openrc.tar.xz for OpenRC (Alpine). This script picks the one
+# that matches the running system.
 # The previous kernel and device tree stay on the boot partition as *.prev, with their
 # own boot menu entry "ha80-previous".
 set -eu
+if [ -r /usr/local/lib/ha80/init.sh ]; then
+	. /usr/local/lib/ha80/init.sh
+else
+	# Run on its own on an image from before the helper existed (see the README): those
+	# are all systemd.
+	HA80_INIT=systemd
+	ha80_svc_enable() { systemctl enable "$1.service"; }
+	ha80_svc_reload() { systemctl daemon-reload; }
+	ha80_reboot() { systemctl reboot; }
+	ha80_listed_services() { sed -n 's|^etc/systemd/system/\(ha80-[^/]*\)\.service$|\1|p'; }
+fi
 REPO=${HA80_REPO:-femaphore/avatto-ha80-linux}
 BOOT=${HA80_BOOT:-/boot}   # another directory, for testing the boot step
 DTB=rk3566-avatto-ha80.dtb
@@ -73,7 +88,8 @@ if [ -z "$bundle" ]; then
 		echo "Already at $installed, the latest release."
 		exit 0
 	fi
-	name=ha80-update-$new.tar.xz
+	[ "$HA80_INIT" = openrc ] && flavor=-openrc || flavor=
+	name=ha80-update-$new$flavor.tar.xz
 	base=https://github.com/$REPO/releases/download/v$new
 	echo "Downloading $name"
 	curl -fL --progress-bar -o "$WORK/$name" "$base/$name" ||
@@ -124,7 +140,7 @@ fi
 
 # --- Files on the root filesystem ---------------------------------------------------
 # Modules come first, so the new kernel never boots without them.
-rsync -lptgo --files-from="$B/files.list" "$B/root/" / || die "copying files failed; nothing on $BOOT was changed"
+rsync -lptgoK --files-from="$B/files.list" "$B/root/" / || die "copying files failed; nothing on $BOOT was changed"
 if [ -f "$STATE/files.list" ]; then
 	# Files the installed version had and the new one dropped.
 	grep -Fxv -f "$B/files.list" "$STATE/files.list" | while IFS= read -r f; do
@@ -135,8 +151,8 @@ if [ -f "$STATE/files.list" ]; then
 	done
 	# Services that are new in this version.
 	grep -Fxv -f "$STATE/files.list" "$B/files.list" |
-		sed -n 's|^etc/systemd/system/\(ha80-[^/]*\.service\)$|\1|p' |
-		while IFS= read -r unit; do systemctl enable "$unit" || true; done
+		ha80_listed_services |
+		while IFS= read -r unit; do ha80_svc_enable "$unit" || true; done
 fi
 mkdir -p "$STATE"
 cp "$B/files.list" "$STATE/files.list"
@@ -146,7 +162,7 @@ for d in /usr/lib/modules/*-ha80*; do
 	[ -d "$d" ] || continue
 	case "$(basename "$d")" in "$krel" | "$(uname -r)") ;; *) rm -rf "$d" ;; esac
 done
-systemctl daemon-reload
+ha80_svc_reload
 
 # --- Kernel and device tree ------------------------------------------------------------
 if [ $kernel = new ]; then
@@ -164,7 +180,8 @@ if [ $kernel = new ]; then
 	if ! grep -q '^[[:space:]]*label[[:space:]]*ha80-previous' "$conf"; then
 		append=$(sed -n 's/^[[:space:]]*append[[:space:]]*//p' "$conf" | head -n 1)
 		{
-			sed -e '$a\' "$conf"
+			cat "$conf"
+			[ -z "$(tail -c 1 "$conf")" ] || echo   # the file may lack a final newline
 			printf 'label ha80-previous\n  kernel /Image.prev\n  fdt /dtbs/%s.prev\n  append %s\n' "$DTB" "$append"
 		} > "$conf.new"
 		mv "$conf.new" "$conf"
@@ -173,4 +190,4 @@ fi
 sync
 
 echo "Upgraded to $new. Reboot to start using it."
-if [ $reboot = 1 ]; then systemctl reboot; fi
+if [ $reboot = 1 ]; then ha80_reboot; fi

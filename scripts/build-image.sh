@@ -1,24 +1,27 @@
 #!/bin/bash
-# Assemble the HA80 disk image from the kernel (build-kernel.sh), the out-of-tree
-# modules (build-modules.sh) and a Debian trixie root filesystem.
-# Output: build/image/ha80-debian.img  (GPT: p1 FAT boot, p2 ext4 root; no loader).
+# Assemble the HA80 disk image for a distro from the kernel (build-kernel.sh), the
+# out-of-tree modules (build-modules.sh) and that distro's root filesystem.
+#   scripts/build-image.sh [DISTRO]      DISTRO is a directory in distros/ (default: debian)
+# Output: build/image/<distro>/<image>  (GPT: p1 FAT boot, p2 ext4 root; no loader).
 #
-# PUBLIC=1 builds the image to publish, build/image/ha80-base.img: nothing from private/
-# goes in. Otherwise private/rootfs is copied over the root filesystem and
-# private/ha80-setup.txt onto the boot partition, where the first boot applies it.
+# PUBLIC=1 builds the image to publish: nothing from private/ goes in. Otherwise
+# private/rootfs is copied over the root filesystem and private/ha80-setup.txt onto the boot
+# partition, where the first boot applies it.
 # The loader is not part of the image: sectors 64..32767 are left alone, so the image can
 # be written to the eMMC (keeping the stock loader there) or to an SD card.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-OUT=$HERE/build/image
+DISTRO=${1:-debian}
+[ -f "$HERE/distros/$DISTRO/distro.env" ] || { echo "no such distro: $DISTRO (see distros/)" >&2; exit 2; }
+. "$HERE/distros/$DISTRO/distro.env"
+OUT=$HERE/build/image/$DISTRO
 BOOT_MB=256
-ROOT_MB=${ROOT_MB:-2400}
-if [ "${PUBLIC:-0}" = 1 ]; then USE_PRIVATE=0; IMG=ha80-base.img; else USE_PRIVATE=1; IMG=ha80-debian.img; fi
+if [ "${PUBLIC:-0}" = 1 ]; then USE_PRIVATE=0; IMG=$PUBLIC_IMAGE; else USE_PRIVATE=1; IMG=$PRIVATE_IMAGE; fi
 mkdir -p "$OUT"
 
 podman run --rm --privileged --platform linux/arm64 --network pasta:-4 \
   -v "$HERE":/src:Z,ro -v "$OUT":/out:Z -e ROOT_MB="$ROOT_MB" -e USE_PRIVATE=$USE_PRIVATE \
-  docker.io/library/debian:trixie bash /src/scripts/build-rootfs.sh
+  "$BASE_IMAGE" sh -c 'command -v bash >/dev/null || apk add --no-cache bash >/dev/null; exec bash /src/distros/'"$DISTRO"'/build-rootfs.sh'
 
 cd "$OUT"
 # Boot partition (FAT): kernel, device tree, extlinux config.

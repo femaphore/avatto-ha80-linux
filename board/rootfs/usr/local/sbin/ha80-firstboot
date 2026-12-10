@@ -6,11 +6,12 @@
 #   - optional hostname, timezone, Wi-Fi and Ethernet MAC from the same file
 # The setup file is deleted afterwards because it can hold passwords.
 # See /boot/ha80-setup.txt.example for the format.
+. /usr/local/lib/ha80/init.sh
 CONF=${HA80_SETUP:-/boot/ha80-setup.txt}
 STATE=/var/lib/ha80
 DEFAULT_USER=ha80
 DEFAULT_PASSWORD=ha80
-GROUPS_WANTED="sudo adm netdev bluetooth video audio render input plugdev dialout"
+GROUPS_WANTED="sudo wheel adm netdev bluetooth video audio render input plugdev dialout"
 
 # Values of a key, one per line, in file order. Lines are key=value; "#" starts a comment
 # line; a trailing carriage return (Windows editors) is dropped.
@@ -99,12 +100,14 @@ if [ -n "$ssid" ]; then
 	chmod 600 "$f"
 fi
 
-# The loader does not hand the kernel a MAC address; without one here, systemd derives a
-# stable one from the machine ID.
+# The loader does not hand the kernel a MAC address, so without one here the address is
+# not the one printed on the box. systemd's udev applies a .link file; other udevs (eudev)
+# get a rule that sets the address when the interface appears.
 mac=$(value ethernet_mac)
 if printf '%s' "$mac" | grep -Eiq '^([0-9a-f]{2}:){5}[0-9a-f]{2}$'; then
-	mkdir -p /etc/systemd/network
-	cat > /etc/systemd/network/10-ha80-ethernet.link <<LINK
+	if [ "$HA80_INIT" = systemd ]; then
+		mkdir -p /etc/systemd/network
+		cat > /etc/systemd/network/10-ha80-ethernet.link <<LINK
 [Match]
 Path=platform-fe010000.ethernet
 
@@ -112,7 +115,15 @@ Path=platform-fe010000.ethernet
 MACAddress=$mac
 NamePolicy=keep kernel database onboard slot path
 LINK
-	ip link set dev end0 address "$mac" 2>/dev/null || true
+	else
+		mkdir -p /etc/udev/rules.d
+		printf 'SUBSYSTEM=="net", ACTION=="add", KERNELS=="fe010000.ethernet", RUN+="/sbin/ip link set dev %%k address %s"\n' \
+			"$mac" > /etc/udev/rules.d/10-ha80-ethernet.rules
+	fi
+	# The interface is end0 under systemd and eth0 elsewhere.
+	for dev in /sys/devices/platform/fe010000.ethernet/net/*; do
+		[ -e "$dev" ] && ip link set dev "${dev##*/}" address "$mac" 2>/dev/null
+	done
 fi
 
 if [ -f "$CONF" ]; then

@@ -1,0 +1,13 @@
+#!/sbin/openrc-run
+description="HA80 front display clock"
+
+supervisor=supervise-daemon
+command=/usr/local/sbin/ha80-panel
+command_args="run-clock"
+respawn_delay=10
+respawn_max=0
+
+depend() {
+	need localmount
+	after modules udev
+}

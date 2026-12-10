@@ -5,3 +5,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     python3 perl device-tree-compiler xz-utils zstd ca-certificates git file \
  && rm -rf /var/lib/apt/lists/*
 ENV ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
+# For scripts/test-boot-qemu.sh: boot the built images with the kernel in QEMU.
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    qemu-system-arm openssh-client sshpass \
+ && rm -rf /var/lib/apt/lists/*

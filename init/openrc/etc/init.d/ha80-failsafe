@@ -1,0 +1,16 @@
+#!/sbin/openrc-run
+description="HA80 bring-up failsafe (fall back to eMMC when the network stays down)"
+
+command=/usr/local/sbin/ha80-failsafe
+command_background=true
+pidfile=/run/ha80-failsafe.pid
+
+depend() {
+	need localmount
+}
+
+start() {
+	# Armed only while this file exists.
+	[ -e /boot/ha80-failsafe ] || return 0
+	default_start
+}

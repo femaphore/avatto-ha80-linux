@@ -3,6 +3,7 @@
 # /boot/ha80-failsafe exists. If the default gateway cannot be reached within ten
 # minutes of boot, the boot log is saved, the card is made unbootable (the stock
 # loader then falls through to the eMMC) and the box reboots.
+. /usr/local/lib/ha80/init.sh
 [ -e /boot/ha80-failsafe ] || exit 0
 [ -d /boot/extlinux ] || exit 0
 i=0
@@ -11,8 +12,8 @@ while [ $i -lt 60 ]; do
 	gw=$(ip -4 route show default | awk '{print $3; exit}')
 	[ -n "$gw" ] && ping -c1 -W2 "$gw" >/dev/null 2>&1 && { echo "network is up"; exit 0; }
 done
-journalctl -b > /var/log/ha80-failsafe-journal.txt 2>&1
+ha80_bootlog > /var/log/ha80-failsafe-journal.txt 2>&1
 dmesg > /var/log/ha80-failsafe-dmesg.txt 2>&1
 mv /boot/extlinux /boot/extlinux.disabled
 sync
-systemctl reboot
+ha80_reboot

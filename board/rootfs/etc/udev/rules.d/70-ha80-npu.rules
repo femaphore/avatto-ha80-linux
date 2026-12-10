@@ -1,0 +1,3 @@
+# The NPU device, for members of the group "render". systemd's udev has this rule
+# built in; eudev does not.
+SUBSYSTEM=="accel", GROUP="render", MODE="0660"

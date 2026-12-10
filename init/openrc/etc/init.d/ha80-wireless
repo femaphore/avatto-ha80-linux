@@ -1,0 +1,14 @@
+#!/sbin/openrc-run
+description="HA80 Wi-Fi and Bluetooth drivers (Seekwave SWT6621S)"
+
+depend() {
+	need localmount
+	after modules udev
+	before networkmanager wpa_supplicant bluetooth
+}
+
+start() {
+	ebegin "Loading the Wi-Fi and Bluetooth drivers"
+	/usr/local/sbin/ha80-wireless
+	eend $?
+}
