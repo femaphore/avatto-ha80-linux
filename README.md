@@ -121,7 +121,7 @@ from an SD card.
 Images before 7.3.7-3 do not have the command. Get it once with:
 
 ```
-curl -fsSL https://raw.githubusercontent.com/femaphore/avatto-ha80-linux/master/board/rootfs/usr/local/sbin/ha80-upgrade | sudo sh -s -- --yes
+curl -fsSL https://raw.githubusercontent.com/femaphore/avatto-ha80-linux/main/board/rootfs/usr/local/sbin/ha80-upgrade | sudo sh -s -- --yes
 ```
 
 ## Front display
