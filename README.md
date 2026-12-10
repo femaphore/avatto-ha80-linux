@@ -43,7 +43,7 @@ Bluetooth firmware is the vendor's binary from the driver repository.
 
 1. Write the image to an SD card:
    ```
-   xz -dc ha80-base-7.3.7-5.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
+   xz -dc ha80-base-7.3.7-6.img.xz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
    ```
 2. To set a user, SSH key or Wi-Fi network before the first boot, copy
    `ha80-setup.txt.example` to `ha80-setup.txt` on the card's first partition
